@@ -58,6 +58,69 @@ class Git
     }
 
     /**
+     * Remove lock files a dead git process left behind, so `git pull` does not
+     * fail with "Unable to create '.git/index.lock': File exists".
+     *
+     * Git holds these only for the moment it rewrites the file, so one that has
+     * sat untouched for $maxAge seconds belongs to a process that was killed —
+     * typically a previous deploy's pull that hit the timeout. The age check is
+     * what keeps this from yanking a lock out from under a live git, such as
+     * someone working over SSH at the same moment. Callers must also hold the
+     * deploy lock, so no other deploy can be mid-pull.
+     *
+     * Only the locks a pull of $remote/$branch can trip over are considered.
+     * A negative $maxAge disables this. Returns the paths actually removed.
+     *
+     * @return list<string>
+     */
+    public static function clearStaleLocks(string $startDir, int $maxAge, string $remote, string $branch): array
+    {
+        if ($maxAge < 0) {
+            return [];
+        }
+
+        $gitDir = self::locateGitDir($startDir);
+
+        if ($gitDir === null) {
+            return [];
+        }
+
+        $candidates = [
+            'index.lock',
+            'HEAD.lock',
+            'ORIG_HEAD.lock',
+            'packed-refs.lock',
+            "refs/heads/{$branch}.lock",
+            "refs/remotes/{$remote}/{$branch}.lock",
+        ];
+
+        $removed = [];
+        $now     = time();
+
+        foreach ($candidates as $relative) {
+            $file = $gitDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
+
+            clearstatcache(true, $file);
+
+            if (! is_file($file)) {
+                continue;
+            }
+
+            $mtime = @filemtime($file);
+
+            if ($mtime === false || $now - $mtime < $maxAge) {
+                continue; // Possibly a live git; leave it and let the pull report it.
+            }
+
+            if (@unlink($file)) {
+                $removed[] = $file;
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
      * Find the real git directory. In a normal clone .git is a directory; in a
      * worktree or submodule it is a file containing "gitdir: /path/to/real".
      */

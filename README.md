@@ -54,6 +54,7 @@ DEPLOY_COMPOSER_BIN=composer
 DEPLOY_COMPOSER_HOME=          # blank = storage/app/.composer
 DEPLOY_COMPOSER_MEMORY_LIMIT=-1
 DEPLOY_TIMEOUT=600
+DEPLOY_STALE_LOCK_AGE=60       # seconds; -1 = never remove stale git locks
 DEPLOY_LOGS_DIRECTORY_PATH="storage/logs/deploy"
 ```
 
@@ -149,6 +150,27 @@ php artisan optimize
 `--force` and `--no-interaction` are not optional: without them `migrate` refuses to
 run unattended in production and `composer` can block on a prompt until the step times
 out. `DEPLOY_TIMEOUT` caps each step individually.
+
+### Stale git locks
+
+A `git pull` that is killed part-way — by `DEPLOY_TIMEOUT`, or by php-fpm's
+`request_terminate_timeout` — leaves `.git/index.lock` behind, and every pull after
+it fails with:
+
+```
+fatal: Unable to create '/path/to/site/.git/index.lock': File exists.
+```
+
+So before pulling, the deploy removes any lock git would trip over (`index.lock`,
+`HEAD.lock`, `ORIG_HEAD.lock`, `packed-refs.lock` and the branch's ref locks) that is
+older than `DEPLOY_STALE_LOCK_AGE` seconds, and logs a warning naming each file.
+Concurrent deploys are already excluded by the deploy lock; the age check is what
+protects a *live* git — someone running git over SSH, or the host panel's own git
+integration — whose locks are always fresh. Set it to `-1` to turn the clean-up off.
+
+A timed-out step is reported as a normal `500 failed`, with
+`killed after Ns (DEPLOY_TIMEOUT)` in its output, rather than an unhandled exception.
+If the pull itself is what keeps timing out, raise `DEPLOY_TIMEOUT`.
 
 `composer` and `php` must be on the **web user's** PATH, which is often not the PATH
 you get over SSH. Set `DEPLOY_COMPOSER_BIN` / `DEPLOY_PHP_BIN` to absolute paths if a

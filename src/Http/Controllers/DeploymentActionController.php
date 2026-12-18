@@ -4,6 +4,7 @@ namespace Wizcoders\Deployme\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
@@ -174,13 +175,47 @@ class DeploymentActionController extends Controller
             $logger->write('Deploy started ' . date('Y-m-d H:i:s') . " — branch {$branch} (triggered)");
         }
 
+        // A pull that was killed mid-write (a timed-out deploy, a php-fpm
+        // request_terminate_timeout) leaves .git/index.lock behind, and every
+        // later pull then fails with "File exists". We hold the deploy lock, so
+        // no other deploy is mid-pull; the age check guards against a live git.
+        $staleLocks = Git::clearStaleLocks(
+            $path,
+            (int) config('deployme.stale_lock_age', 60),
+            $remote,
+            $branch
+        );
+
+        foreach ($staleLocks as $file) {
+            Log::warning('deployme: removed a stale git lock file', ['file' => $file]);
+
+            if ($logger !== null) {
+                $logger->write("Removed stale git lock: {$file}");
+            }
+        }
+
+        $timeout = (int) config('deployme.timeout', 600);
+
         foreach ($steps as $step) {
-            $result = Process::path($path)
-                ->env($env)
-                ->timeout((int) config('deployme.timeout', 600))
-                ->run($step);
+            $timedOut = false;
+
+            try {
+                $result = Process::path($path)
+                    ->env($env)
+                    ->timeout($timeout)
+                    ->run($step);
+            } catch (ProcessTimedOutException $e) {
+                // The process has already been killed; record it as a failed
+                // step instead of letting the exception skip the logging below.
+                $result   = $e->result;
+                $timedOut = true;
+            }
 
             $output = trim($result->output() . "\n" . $result->errorOutput());
+
+            if ($timedOut) {
+                $output .= "\n[deployme] killed after {$timeout}s (DEPLOY_TIMEOUT)";
+            }
 
             if ($logger !== null) {
                 $logger->writeCommand($step, $output);
@@ -189,14 +224,14 @@ class DeploymentActionController extends Controller
             $results[] = [
                 'command' => $step,
                 'exit'    => $result->exitCode(),
-                'ok'      => $result->successful(),
+                'ok'      => ! $timedOut && $result->successful(),
             ];
 
             // Stop on the first failure — running migrate over a pull that did
             // not land is how you get a half-deployed site. Note this tests the
             // exit code: a failing command still *prints*, so output is not a
             // usable success signal.
-            if (! $result->successful()) {
+            if ($timedOut || ! $result->successful()) {
                 $failed     = $step;
                 $failedExit = $result->exitCode();
                 $failedLog  = $output;

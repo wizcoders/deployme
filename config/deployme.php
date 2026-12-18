@@ -102,6 +102,14 @@ return [
     'timeout' => (int) env('DEPLOY_TIMEOUT', 600),
 
     /*
+    | A git lock file (.git/index.lock and friends) older than this many seconds
+    | is treated as left behind by a killed git and removed before `git pull`.
+    | Git holds these locks only briefly, so a minute is ample. 0 removes any
+    | lock found; a negative value turns the clean-up off.
+    */
+    'stale_lock_age' => (int) env('DEPLOY_STALE_LOCK_AGE', 60),
+
+    /*
     |--------------------------------------------------------------------------
     | Logging
     |--------------------------------------------------------------------------
